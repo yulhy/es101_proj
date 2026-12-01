@@ -9,6 +9,7 @@
 #include <linux/interrupt.h>
 #include <linux/fs.h>
 #include <linux/uaccess.h>
+#include <linux/slab.h>
 
 #define PRODUCER_PERIOD 1000
 #define CONSUMER_PERIOD 2000
@@ -16,7 +17,7 @@
 #define HIGH 1
 #define LOW  0
 #define EVENT_SIZE 20
-#define DEV_MAJOR_NUMBER 235
+#define DEV_MAJOR_NUMBER 240
 #define DEV_NAME "pcbuf"
 
 static DECLARE_WAIT_QUEUE_HEAD(not_full);
@@ -77,8 +78,8 @@ static void pcbuf_event_add(const char *message) {
 }
 
 static ssize_t pcbuf_read(struct file *file, char __user *buf, size_t length, loff_t *offset) {
-    char message[2048];
-    struct pcbuf_event events[EVENT_SIZE];
+    char *message;
+    struct pcbuf_event *events;
     unsigned long flags;
     unsigned int sub_fifo, event_count;
     int sub_produced, sub_consumed;
@@ -90,6 +91,19 @@ static ssize_t pcbuf_read(struct file *file, char __user *buf, size_t length, lo
     if (*offset > 0) {
         return 0;
     }
+
+    message = kmalloc(2048, GFP_KERNEL);
+    if (message == NULL) {
+        return -ENOMEM;
+    }
+
+    events = kmalloc(sizeof(struct pcbuf_event) * EVENT_SIZE, GFP_KERNEL);
+
+    if (events == NULL) {
+        kfree(message);
+        return -ENOMEM;
+    }
+
     spin_lock_irqsave(&pcbuf_lock, flags);
     sub_fifo = kfifo_len(&fifo);
     sub_produced = produced;
@@ -102,19 +116,28 @@ static ssize_t pcbuf_read(struct file *file, char __user *buf, size_t length, lo
     event_count = kfifo_out(&event_fifo, events, EVENT_SIZE);
     spin_unlock_irqrestore(&pcbuf_lock, flags);
 
-    count = scnprintf(message, sizeof(message), "level=%u produced=%d consumed=%d producer=%s consumer=%s pwait=%d cwait=%d\n",sub_fifo, sub_produced, sub_consumed, sub_producer_pause ? "paused" : "run", sub_consumer_pause ? "paused" : "run", sub_pwait, sub_cwait);
+    count = scnprintf(message, 2048, "level=%u produced=%d consumed=%d producer=%s consumer=%s pwait=%d cwait=%d\n",sub_fifo, sub_produced, sub_consumed, sub_producer_pause ? "paused" : "run", sub_consumer_pause ? "paused" : "run", sub_pwait, sub_cwait);
 
     for (j = 0; j < event_count; j++) {
-        count += scnprintf(message + count, sizeof(message) - count, "%s\n", events[j].message);
+        count += scnprintf(message + count, 2048 - count, "%s\n", events[j].message);
     }
     if (length < count) {
+        kfree(events);
+        kfree(message);
         return -EINVAL;
     }
+
     if (copy_to_user(buf, message, count)) {
+        kfree(events);
+        kfree(message);
         return -EFAULT;
     }
+
     *offset += count;
 
+    kfree(events);
+    kfree(message);
+    
     return count;
 }
 
@@ -201,27 +224,6 @@ static void kfifo_pcbuf_free(void) {                                //버퍼 메
     kfifo_free(&fifo);
 }
 
-static int pcbuf_is_full(void) {
-    int ret = 0;
-    unsigned long flags;
-
-    spin_lock_irqsave(&pcbuf_lock, flags);
-    ret = kfifo_is_full(&fifo);
-    spin_unlock_irqrestore(&pcbuf_lock, flags);
-
-    return ret;
-}
-
-static int pcbuf_is_empty(void) {
-    int ret = 0;
-    unsigned long flags;
-
-    spin_lock_irqsave(&pcbuf_lock, flags);
-    ret = kfifo_is_empty(&fifo);
-    spin_unlock_irqrestore(&pcbuf_lock, flags);
-
-    return ret;
-}
 static int pcbuf_producer_ready(void) {
     int ret = 0;
     unsigned long flags;
