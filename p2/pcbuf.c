@@ -17,7 +17,7 @@
 #define HIGH 1
 #define LOW  0
 #define EVENT_SIZE 20
-#define DEV_MAJOR_NUMBER 240
+#define DEV_MAJOR_NUMBER 235
 #define DEV_NAME "pcbuf"
 
 static DECLARE_WAIT_QUEUE_HEAD(not_full);
